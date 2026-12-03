@@ -37,6 +37,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Verify changelog entry
+        shell: bash
+        run: python3 .github/scripts/extract-changelog.py "$SDK_VERSION" > /dev/null
       - name: Verify the runtime build
         if: inputs.runtime-run-id != ''
         env:
@@ -110,11 +113,15 @@ jobs:
       SDK_VERSION: ${{ inputs.version }}
       RUNTIME_VERSION: ${{ needs.publish.outputs.runtime-version }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Create GitHub release
         shell: bash
         run: |
           {
-            printf 'Maven Central coordinates:\n\n'
+            python3 .github/scripts/extract-changelog.py "$SDK_VERSION"
+            printf '\n## Maven Central coordinates\n\n'
             printf -- '- %s\n' "\`com.elonzh:dshjk:$SDK_VERSION\`"
             printf -- '- %s\n' "\`com.elonzh:dshjk-spring-boot-starter:$SDK_VERSION\`"
             if [[ -n "$RUNTIME_VERSION" ]]; then

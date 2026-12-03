@@ -1,8 +1,11 @@
 # dshjk: DeepSeek Harness for Java and Kotlin
 
-[English](README.md) | **中文**
-
 ![dshjk 的五个字母依次在项目全称中点亮](docs/assets/dshjk.gif)
+
+[![English](https://img.shields.io/badge/English-4D6BFE?style=flat&logo=googletranslate&logoColor=white)](README.md)
+[![Maven Central](https://img.shields.io/maven-central/v/com.elonzh/dshjk?style=flat&color=4D6BFE&label=Maven%20Central)](https://central.sonatype.com/artifact/com.elonzh/dshjk)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-4D6BFE?style=flat)](LICENSE)
+[![更新说明](https://img.shields.io/badge/%E6%9B%B4%E6%96%B0%E8%AF%B4%E6%98%8E-4D6BFE?style=flat)](CHANGELOG.md)
 
 DeepSeek Harness 的 JVM SDK 与集成套件，适用于 Java 17+ 和 Kotlin 2.2.0+ 应用。
 

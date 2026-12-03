@@ -9,6 +9,7 @@
 - **Kotlin & Java 17+ parity**: Share one set of types; never leak Kotlin `Continuation` or `runBlocking` into Java signatures.
 - **KDoc on public APIs**: Document public classes, builders, methods, and properties—especially non-obvious parameters (defaults, units, edge cases, failure behavior such as `notificationBufferCapacity`, `requestTimeout`, `eofGrace`, `insertAdapter`).
 - **Keep docs concise & bilingual**: Update English and Chinese docs together (`README*.md`, `docs/*.md`). Write for users/developers (no internal implementation walkthroughs or test laundry lists) and keep cross-doc `#anchor` links valid.
+- **Maintain `CHANGELOG.md`**: Record user-facing changes under `## [Unreleased]`, and move them into `## [<version>] - YYYY-MM-DD` before running the Release workflow (which extracts that section into GitHub Release notes).
 - **Structured backend examples**: Keep server API examples returning structured JSON/SSE events rather than presentation-formatted text streams.
 - **Native & Boot 4.0 test commands**:
   - Full suite with native CLI: `DSHJK_TEST_CLI="$PWD/libs/dshjk-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js" ./gradlew build`
