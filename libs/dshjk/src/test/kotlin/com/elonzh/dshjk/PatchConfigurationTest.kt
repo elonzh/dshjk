@@ -41,9 +41,13 @@ class PatchConfigurationTest {
             assertNull(client.pid)
             val launch = client.request("launch-config").jsonObject
             val paths = launch.getValue("paths").jsonArray.map { Path.of(it.jsonPrimitive.content) }
-            generated = paths[0]
-            assertEquals(listOf(generated, raw), paths)
-            val operations = launch.getValue("patches").jsonArray[0].jsonArray
+            generated = paths[1]
+            assertEquals(listOf(generated.parent.resolve("assistant-stream.json"), generated, raw), paths)
+            val allOperations = launch.getValue("patches").jsonArray
+            val builtIn = allOperations[0].jsonArray.single().jsonObject.getValue("insert").jsonArray.single().jsonObject
+            assertEquals("dshjk-assistant-stream", builtIn.getValue("id").jsonPrimitive.content)
+            assertTrue(Files.isRegularFile(Path.of(URI.create(builtIn.getValue("name").jsonPrimitive.content))))
+            val operations = allOperations[1].jsonArray
             val inserted = operations[0].jsonObject.getValue("insert").jsonArray[0].jsonObject.getValue("config").jsonObject
             assertEquals("quoted \" text 😀", inserted.getValue("message").jsonPrimitive.content)
             assertEquals(true, inserted.getValue("enabled").jsonPrimitive.boolean)

@@ -210,6 +210,18 @@ class HarnessTest {
         }
     }
 
+    @Test fun `a full live stream buffer leaves room for native notifications`(): Unit = runBlocking {
+        HarnessClient(config(capacity = 1)).use { client ->
+            client.subscribe("flood").use { subscription ->
+                client.request("flood-live")
+                val live = assertIs<AssistantStreamFrame.Chunk>(AssistantStreamUpdate.from(subscription.next())?.frame)
+                assertEquals(StreamChunk.TextDelta(0, "live"), live.chunk)
+                assertEquals(AgentStatus.IDLE, assertIs<HarnessNotification.Status>(subscription.next()).status)
+                assertNull(subscription.tryNext())
+            }
+        }
+    }
+
     @Test fun `unconsumed subscription survives local timeout`(): Unit = runBlocking {
         DeepSeekHarness(config()).use { h ->
             h.start(); val sub = h.client.subscribe("x")

@@ -73,7 +73,7 @@ private suspend fun DshRuntime.executeProfile(
     arguments: List<String> = invocation.arguments,
     overlays: List<HarnessPatch> = emptyList(),
 ): CliResult = captureCommand(invocation.profile, "dsh profile '${invocation.profile}'", timeout, inputFile, stdin, output) {
-    launch(invocation, arguments, overlays, it)
+    launch(invocation, arguments, overlays, configure = it)
 }
 
 internal suspend fun DshRuntime.executeLocal(

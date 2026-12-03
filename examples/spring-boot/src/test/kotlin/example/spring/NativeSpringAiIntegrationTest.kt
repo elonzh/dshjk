@@ -48,12 +48,14 @@ class NativeSpringAiIntegrationTest {
             val body = exchange.requestBody.bufferedReader(Charsets.UTF_8).use { it.readText() }
             requests.add(HarnessProtocol.json.parseToJsonElement(body).jsonObject)
             val tool = requests.size % 2 == 1
-            val content = if (tool) {
-                """{"type":"tool_use","id":"spring-add","name":"mcp__application__add","input":{"left":20,"right":22}}"""
+            val response = if (tool) {
+                response(
+                    """{"type":"tool_use","id":"spring-add","name":"mcp__application__add","input":{"left":20,"right":22}}""",
+                    "tool_use",
+                )
             } else {
-                """{"type":"text","text":"The sum is 42."}"""
-            }
-            val response = response(content, if (tool) "tool_use" else "end_turn").toByteArray(Charsets.UTF_8)
+                thinkingAndTextResponse("Adding 20 and 22.", "The sum is 42.")
+            }.toByteArray(Charsets.UTF_8)
             exchange.responseHeaders.add("Content-Type", "text/event-stream")
             exchange.sendResponseHeaders(200, response.size.toLong())
             exchange.responseBody.use { it.write(response) }
@@ -93,8 +95,10 @@ class NativeSpringAiIntegrationTest {
                     val streamed = post(http, "$base/run/events")
                     assertThat(streamed.statusCode()).isEqualTo(200)
                     assertThat(streamed.headers().firstValue("Content-Type").orElse("")).startsWith("text/event-stream")
-                    assertThat(streamed.body()).contains("event:session.event", "tool/call", "tool/result",
+                    assertThat(streamed.body()).contains("event:session.event", "event:dshjk.assistant-stream",
+                        "\"type\":\"reasoning-delta\"", "\"type\":\"text-delta\"", "tool/call", "tool/result",
                         "mcp__application__add", "The sum is 42.", "event:result")
+                    assertThat(streamed.body()).doesNotContain("\"type\":\"tool-call-delta\"")
                     assertThat(streamed.body().indexOf("tool/call")).isLessThan(streamed.body().indexOf("tool/result"))
                     assertToolRoundTrip(requests.subList(2, 4))
                     assertThat(requests).hasSize(4)
@@ -155,7 +159,16 @@ class NativeSpringAiIntegrationTest {
                 assertThat(normal.body()).contains("Native model connection reused.")
                 val streamed = post(http, "$base/run/events")
                 assertThat(streamed.statusCode()).isEqualTo(200)
-                assertThat(streamed.body()).contains("event:session.event", "Native model connection reused.", "event:result")
+                assertThat(streamed.body()).contains("Native model connection reused.", "event:result")
+                assertThat(streamed.body()).doesNotContain("\"type\":\"tool-call-delta\"")
+                val updates = streamed.body().split(Regex("\\r?\\n\\r?\\n"))
+                val liveText = updates.indexOfFirst {
+                    it.startsWith("event:dshjk.assistant-stream") && it.contains("\"type\":\"text-delta\"")
+                }
+                val finalMessage = updates.indexOfLast {
+                    it.startsWith("event:session.event") && it.contains("\"type\":\"assistant/message\"")
+                }
+                assertThat(liveText).isBetween(0, finalMessage - 1)
                 pid = checkNotNull(harness.client.pid)
             }
             assertThat(ProcessHandle.of(pid).map { it.isAlive }.orElse(false)).isFalse()
@@ -209,6 +222,18 @@ class NativeSpringAiIntegrationTest {
         """{"type":"content_block_start","index":0,"content_block":$block}""",
         """{"type":"content_block_stop","index":0}""",
         """{"type":"message_delta","delta":{"stop_reason":"$stop"},"usage":{"output_tokens":1}}""",
+        """{"type":"message_stop"}""",
+    ).joinToString("") { "data: $it\n\n" }
+
+    private fun thinkingAndTextResponse(thinking: String, text: String): String = listOf(
+        """{"type":"message_start","message":{"id":"spring-fixture","model":"deepseek-v4-flash","usage":{"input_tokens":3,"output_tokens":0}}}""",
+        """{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}""",
+        """{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"$thinking"}}""",
+        """{"type":"content_block_stop","index":0}""",
+        """{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}""",
+        """{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"$text"}}""",
+        """{"type":"content_block_stop","index":1}""",
+        """{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}""",
         """{"type":"message_stop"}""",
     ).joinToString("") { "data: $it\n\n" }
 

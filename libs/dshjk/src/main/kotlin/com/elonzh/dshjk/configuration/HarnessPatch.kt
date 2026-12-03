@@ -4,6 +4,8 @@ import kotlinx.serialization.json.*
 import java.net.URI
 import java.time.Duration
 
+internal const val ASSISTANT_STREAM_PLUGIN_ID = "dshjk-assistant-stream"
+
 /** One native Cordis patch operation. Plugin config remains open JSON. */
 data class HarnessPatch @JvmOverloads constructor(
     val id: String? = null,
@@ -29,6 +31,17 @@ data class HarnessPatch @JvmOverloads constructor(
     }
 
     companion object {
+        /**
+         * Configures the bundled live assistant plugin on the SDK profiles.
+         * By default the plugin forwards thinking (`reasoning-delta`) and reply (`text-delta`) chunks.
+         */
+        @JvmStatic @JvmOverloads
+        fun assistantStream(enabled: Boolean, chunks: Set<AssistantStreamChunkKind>? = null): HarnessPatch = HarnessPatch(
+            id = ASSISTANT_STREAM_PLUGIN_ID,
+            disabled = !enabled,
+            config = chunks?.let { mapOf("chunks" to it.map(AssistantStreamChunkKind::wireName)) },
+        )
+
         /** Overrides the SDK profile's multi-provider adapter, or inserts it into a minimal profile. */
         @JvmStatic @JvmOverloads
         fun providers(providers: Map<String, LlmProviderConfig>, insertAdapter: Boolean = false): HarnessPatch {
@@ -52,6 +65,13 @@ data class HarnessPatch @JvmOverloads constructor(
             })
         })
     }
+}
+
+/** Live chunk types the bundled assistant plugin can forward. */
+enum class AssistantStreamChunkKind(val wireName: String) {
+    TEXT_DELTA("text-delta"),
+    REASONING_DELTA("reasoning-delta"),
+    TOOL_CALL_DELTA("tool-call-delta"),
 }
 
 data class HarnessPlugin @JvmOverloads constructor(

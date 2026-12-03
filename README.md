@@ -4,13 +4,29 @@
 
 ![The five letters in dshjk light up in the full project name](docs/assets/dshjk.gif)
 
-Embed DeepSeek Harness in Java 17+ and Kotlin 2.2.0+ applications.
+JVM SDK and integration suite for embedding DeepSeek Harness in Java 17+ and Kotlin 2.2.0+ applications.
 
-The SDK starts the native `dsh --profile sdk` runtime and communicates with it over bidirectional JSON-RPC 2.0 using JSON Lines. It supports multiple sessions, text and image inputs, native commands, session recovery, working directories, event subscriptions, approval requests, and user questions. Built-in event payloads, statuses, and finish reasons are typed. Kotlin uses suspending functions and Flow; Java uses blocking methods and JDK `Flow.Publisher` with the same types.
+## Features
+
+- **Live streaming out of the box**: Fills the real-time streaming gap in the native SDK by streaming model thinking and reply deltas by default—without forking `dsh`.
+- **Zero-prerequisite bundled runtime**: Optionally ship `dshjk-runtime` with embedded Node and a pinned `dsh` build for Linux, macOS, and Windows—no preinstalled Node required.
+- **Strongly typed, extensible protocol**: Typed definitions for native events, content blocks, statuses, and finish reasons, while preserving plugin extensions and raw JSON.
+- **Production session and lifecycle management**: Concurrent sessions, persistent recovery, subagent event routing, bidirectional approval and user-question callbacks, and reliable process-tree cleanup.
+- **First-class Kotlin and Java 17+ APIs**: One shared type model—`suspend` / `Flow` in Kotlin, blocking methods, builders, and JDK `Flow.Publisher` in Java.
+- **Spring Boot 4 and Spring AI integration**: Managed lifecycle auto-configuration, automatic reuse of existing Spring AI `ChatModel` settings, and Spring AI `@Tool` bridging through the official MCP server.
+- **CLI, native attachments, and local Office**: Run DSH CLI profiles, store and read native attachments, and run local Office conversion, workbook recalculation, and PNG rendering.
+
+## Modules
+
+| Artifact | Purpose |
+| --- | --- |
+| `com.elonzh:dshjk` | Core JVM SDK (no Spring dependencies): sessions, live streaming, CLI, attachments, and local Office APIs |
+| `com.elonzh:dshjk-runtime` | Optional platform-classified runtime JAR bundling Node and pinned `dsh` |
+| `com.elonzh:dshjk-spring-boot-starter` | Optional Spring Boot 4 auto-configuration and Spring AI model/MCP tool integration |
 
 ## Add the dependency
 
-The SDK is available from Maven Central. Gradle and Maven use the same coordinates.
+The SDK is published on Maven Central. Gradle and Maven use the same coordinates:
 
 ```kotlin
 dependencies {
@@ -28,9 +44,9 @@ dependencies {
 
 ## Bundle dsh with your application
 
-The SDK can launch `dsh` from PATH or use an executable you specify through `HarnessConfig.runtime`. Set up your model and credentials in dsh before making model requests. See [SDK compatibility](docs/sdk.md#compatibility-and-verification) for the tested dsh version.
+The SDK launches an explicitly configured command first, then the bundled runtime, then `dsh` on PATH. Configure model credentials in `dsh` before making model requests. See [SDK compatibility](docs/sdk.md#compatibility-and-verification) for the tested version.
 
-To ship dsh with your application, add the optional runtime dependency and choose the classifier for your **deployment platform**: `linux-x64`, `linux-arm64`, `macos-x64`, `macos-arm64`, or `windows-x64`. The examples below use the published Maven Central runtime for Linux x64. Runtime versions follow `<upstream dsh version>-<packaging revision>`.
+To ship `dsh` with your application, add the classifier for your **deployment platform**: `linux-x64`, `linux-arm64`, `macos-x64`, `macos-arm64`, or `windows-x64` (versions follow `<upstream dsh version>-<packaging revision>`):
 
 ```kotlin
 dependencies {
@@ -48,9 +64,7 @@ dependencies {
 </dependency>
 ```
 
-The SDK uses the explicitly configured command first, then the bundled dsh, then dsh on PATH. The bundled dsh includes Node and is extracted to `~/.cache/dshjk/runtime/<platform>/<runtime version>` on first launch. Set the JVM property `dshjk.runtime.cacheDir` to use a different cache root.
-
-To upgrade the bundled dsh, change the `dshjk-runtime` dependency version. Each version is extracted to its own directory. You can remove an old cache directory after stopping all applications that use it.
+On first launch, the bundled runtime extracts to `~/.cache/dshjk/runtime/<platform>/<version>` (overridable via `-Ddshjk.runtime.cacheDir=...`). Upgrading only requires bumping the dependency version.
 
 ## Kotlin
 
@@ -58,15 +72,20 @@ To upgrade the bundled dsh, change the `dshjk-runtime` dependency version. Each 
 val harness = DeepSeekHarness()
 try {
     val session = harness.session()
-    session.run("Analyze this project", NotificationObserver { notification ->
+    session.runStreaming("Analyze this project", NotificationObserver { notification ->
+        val stream = AssistantStreamUpdate.from(notification)
+        if (stream != null && stream.sessionId == session.id) {
+            when (val chunk = (stream.frame as? AssistantStreamFrame.Chunk)?.chunk) {
+                is StreamChunk.ReasoningDelta -> { System.err.print(chunk.text); System.err.flush() }
+                is StreamChunk.TextDelta -> { print(chunk.text); System.out.flush() }
+                else -> Unit
+            }
+            return@NotificationObserver
+        }
         if (notification is HarnessNotification.Event && notification.sessionId == session.id) {
             when (val data = notification.event.data) {
-                is SessionEventData.AssistantMessage -> {
-                    data.message.content.filterIsInstance<ContentBlock.Text>().forEach { print(it.text) }
-                    System.out.flush()
-                }
-                is SessionEventData.ToolCalled -> System.err.println("Tool: ${data.name}")
-                is SessionEventData.TurnEnded -> System.err.println("Finished: ${data.reason.kind.wireName}")
+                is SessionEventData.ToolCalled -> System.err.println("\nTool: ${data.name}")
+                is SessionEventData.TurnEnded -> System.err.println("\nFinished: ${data.reason.kind.wireName}")
                 else -> Unit
             }
         }
@@ -76,74 +95,74 @@ try {
 }
 ```
 
-The complete [Kotlin example](examples/kotlin/src/main/kotlin/example/KotlinExample.kt) collects a `Flow` in a separate coroutine and handles text, tool, command, status, and subagent events. It uses the official `sdk` profile and the current working directory by default.
+The complete [Kotlin example](examples/kotlin/src/main/kotlin/example/KotlinExample.kt) collects a `Flow` in a separate coroutine, renders live thinking/reply streams with settled fallback, and handles tool, command, and subagent events.
 
 ## Java
 
 ```java
 try (var harness = new DeepSeekHarness()) {
     var session = harness.session();
-    session.run("Analyze this project", notification -> {
+    session.runStreaming("Analyze this project", notification -> {
+        var stream = AssistantStreamUpdate.from(notification);
+        if (stream != null && stream.getSessionId().equals(session.getId())) {
+            if (stream.getFrame() instanceof AssistantStreamFrame.Chunk frame) {
+                if (frame.getChunk() instanceof StreamChunk.ReasoningDelta thinking) {
+                    System.err.print(thinking.getText());
+                    System.err.flush();
+                } else if (frame.getChunk() instanceof StreamChunk.TextDelta reply) {
+                    System.out.print(reply.getText());
+                    System.out.flush();
+                }
+            }
+            return;
+        }
         if (notification instanceof HarnessNotification.Event event && event.getSessionId().equals(session.getId())) {
             var data = event.getEvent().getData();
-            if (data instanceof SessionEventData.AssistantMessage message) {
-                for (var block : message.getMessage().getContent()) {
-                    if (block instanceof ContentBlock.Text text) System.out.print(text.getText());
-                }
-                System.out.flush();
-            } else if (data instanceof SessionEventData.ToolCalled call) {
-                System.err.println("Tool: " + call.getName());
+            if (data instanceof SessionEventData.ToolCalled call) {
+                System.err.println("\nTool: " + call.getName());
             } else if (data instanceof SessionEventData.TurnEnded turn) {
-                System.err.println("Finished: " + turn.getReason().getKind().getWireName());
+                System.err.println("\nFinished: " + turn.getReason().getKind().getWireName());
             }
         }
     });
 }
 ```
 
-The complete [Java example](examples/java/src/main/java/example/JavaExample.java) uses JDK `Flow.Subscriber` and shows how to request items, propagate errors, cancel, and drain the event queue. Java callers can use the SDK without `Continuation`, `runBlocking`, or a separate adapter.
+The complete [Java example](examples/java/src/main/java/example/JavaExample.java) uses JDK `Flow.Subscriber` without `Continuation`, `runBlocking`, or a separate adapter.
 
 ## Sessions and configuration
 
-`harness.run(input)` creates a new session with an ID in the official SDK format: `session-` followed by 32 hexadecimal UUID digits. To continue a conversation, keep the handle returned by `harness.session()` and call `session.run(input)` for each turn. Save the returned `sessionId` to resume the session later. You can also supply an explicit ID with `session(id)`.
-
-Override the working directory, dsh home, or runtime command as needed:
+`harness.run(input)` starts a fresh session; keep the handle from `harness.session()` for multi-turn conversations, or restore one with `session(id)` / `resumeSession(id)`. Override directories, runtime, or streaming options through `HarnessConfig` (`HarnessConfig.builder()` in Java):
 
 ```kotlin
 val harness = DeepSeekHarness(HarnessConfig(
     cwd = Path.of("/path/to/workspace"),
     dshHome = Path.of("/path/to/isolated-home"),
     runtime = RuntimeCommand.node(Path.of("/path/to/@deepseek-ai/dsh/lib/bin.js")),
+    patches = listOf(HarnessPatch.assistantStream(true, setOf(AssistantStreamChunkKind.TEXT_DELTA))),
 ))
 ```
 
-In Java, start with `HarnessConfig.builder()`, set any of `cwd`, `dshHome`, or `runtime`, then call `build()`.
-
-See the [SDK guide](docs/sdk.md) for session recovery, event subscriptions, and the full configuration reference.
-
-The SDK can also run DSH CLI profiles and store native attachments for agent inputs. See the [command and attachment APIs](docs/sdk.md#dsh-commands-and-attachments).
-
-For local Office capability inspection, conversion, workbook recalculation, and PNG rendering—standalone with `dsoffice` or attached to a `DeepSeekHarness`—see [Office operations](docs/sdk.md#local-office-operations).
-
 ## Spring Boot 4 and Spring AI
 
-Add the optional [Spring Boot starter](docs/spring.md#add-the-starter) to inject a Spring-managed `DeepSeekHarness`.
+Add the optional [Spring Boot starter](docs/spring.md#add-the-starter) to inject a Spring-managed `DeepSeekHarness` with automatic lifecycle shutdown, declarative provider/patch configuration, automatic Spring AI OpenAI/Anthropic `ChatModel` discovery, and Spring AI `@Tool` / `ToolCallbackProvider` bridging via the official MCP server.
 
-The starter preserves native defaults and supports typed startup patches and provider settings, bean overrides, and callback injection. It closes the runtime when the application context shuts down. If you haven't configured a model explicitly, it can reuse connection settings from an existing Spring AI OpenAI or Anthropic `ChatModel`. The starter configures the native runtime to reach Spring AI `@Tool` and `ToolCallbackProvider` tools through the official MCP server.
+See the [Spring integration guide](docs/spring.md) and the [Spring Boot example](examples/spring-boot/src/main/kotlin/example/spring/HarnessApplication.kt) (tool registration, synchronous `/run`, and structured SSE `/run/events`).
 
-See the [Spring integration guide](docs/spring.md) for setup and configuration. The [Spring Boot example](examples/spring-boot/src/main/kotlin/example/spring/HarnessApplication.kt) shows tool registration, HTTP requests, and server-sent events.
+## Documentation
+
+- [SDK guide](docs/sdk.md): session recovery, [live assistant output and wire stream](docs/sdk.md#live-assistant-output), event subscriptions, approval/question callbacks, [commands and attachments](docs/sdk.md#dsh-commands-and-attachments), and [local Office operations](docs/sdk.md#local-office-operations)
+- [Spring Boot 4 and Spring AI guide](docs/spring.md): auto-configuration, ChatModel discovery, and MCP tool integration
 
 ## Development
 
-Use JDK 17 and Node.js 24.9+. Install the pinned dsh release, then build and test the SDK, Spring starter, and examples:
+Use JDK 17 and Node.js 24.9+. Install the pinned `dsh` release, then build and test everything (model tests use local HTTP fixtures):
 
 ```sh
 npm ci --prefix libs/dshjk-runtime
 DSHJK_TEST_CLI="$PWD/libs/dshjk-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js" ./gradlew build
 ```
 
-To run just the core SDK tests, use `./gradlew :dshjk:test`. Model integration tests use local HTTP fixtures.
-
-The [Build dsh runtime](.github/workflows/runtime.yml) workflow builds a runtime JAR for each platform. Start at packaging revision `1` for each upstream version and increment it when repackaging that same upstream version.
+To run only core SDK tests, use `./gradlew :dshjk:test`. Runtime JARs are built per platform by the [Build dsh runtime](.github/workflows/runtime.yml) workflow.
 
 This project uses the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for third-party notices.

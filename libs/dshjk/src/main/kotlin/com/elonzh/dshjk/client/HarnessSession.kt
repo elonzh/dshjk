@@ -13,7 +13,7 @@ class HarnessSession internal constructor(val harness: DeepSeekHarness, val id: 
     @JvmSynthetic suspend fun run(input: List<ContentBlock>, observer: NotificationObserver? = null): RunResult {
         val notifications = mutableListOf<HarnessNotification>()
         val summary = runStreaming(input) {
-            notifications.add(it)
+            if (!it.isAssistantStream) notifications.add(it)
             observer?.onNotification(it)
         }
         val events = notifications.mapNotNull { notification ->

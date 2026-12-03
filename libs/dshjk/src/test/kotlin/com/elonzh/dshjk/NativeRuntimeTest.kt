@@ -19,6 +19,9 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.*
 
 /** Upstream CLI, local Messages endpoint, disposable home, no external credentials. */
@@ -109,6 +112,95 @@ class NativeRuntimeTest {
             }
         } finally { server.stop(0) }
     }
+
+    @Test fun `bundled plugin streams before settlement and honors chunk selection and disable patches`(): Unit = runBlocking {
+        val finishFirstResponse = CountDownLatch(1)
+        val firstText = CompletableDeferred<String>()
+        val requests = AtomicInteger()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            exchange.requestBody.readAllBytes()
+            val first = requests.incrementAndGet() == 1
+            exchange.responseHeaders.add("Content-Type", "text/event-stream")
+            exchange.sendResponseHeaders(200, 0)
+            exchange.responseBody.use { output ->
+                fun send(event: String) {
+                    output.write("data: $event\n\n".toByteArray())
+                    output.flush()
+                }
+                send("""{"type":"message_start","message":{"id":"live-fixture","model":"deepseek-v4-flash","usage":{"input_tokens":3,"output_tokens":0}}}""")
+                send("""{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}""")
+                send("""{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"thought"}}""")
+                send("""{"type":"content_block_stop","index":0}""")
+                send("""{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}""")
+                send("""{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"first"}}""")
+                if (first) finishFirstResponse.await(15, TimeUnit.SECONDS)
+                send("""{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" second"}}""")
+                send("""{"type":"content_block_stop","index":1}""")
+                send("""{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}""")
+                send("""{"type":"message_stop"}""")
+            }
+        }
+        server.start()
+        try {
+            val port = server.address.port
+            DeepSeekHarness(nativeConfig("sdk", port)).use { harness ->
+                val session = harness.session()
+                val observed = mutableListOf<HarnessNotification>()
+                val run = async {
+                    session.run("Stream") { notification ->
+                        observed.add(notification)
+                        val frame = AssistantStreamUpdate.from(notification)?.frame as? AssistantStreamFrame.Chunk
+                        (frame?.chunk as? StreamChunk.TextDelta)?.let { firstText.complete(it.text) }
+                    }
+                }
+                try {
+                    assertEquals("first", withTimeout(10_000) { firstText.await() })
+                    assertFalse(run.isCompleted)
+                } finally { finishFirstResponse.countDown() }
+                val result = run.await()
+                assertEquals("first second", result.finalResponse)
+                val updates = observed.mapNotNull(AssistantStreamUpdate::from)
+                assertTrue(updates.all { it.sessionId == session.id })
+                val frames = updates.map { it.frame }
+                assertIs<AssistantStreamFrame.Start>(frames.first())
+                val chunks = frames.filterIsInstance<AssistantStreamFrame.Chunk>().map { it.chunk }
+                assertEquals(
+                    listOf(
+                        StreamChunk.ReasoningDelta(0, "thought"),
+                        StreamChunk.TextDelta(1, "first"),
+                        StreamChunk.TextDelta(1, " second"),
+                    ),
+                    chunks,
+                )
+                val end = assertIs<AssistantStreamFrame.End>(frames.last())
+                val commit = assertIs<AssistantStreamOutcome.Committed>(end.outcome)
+                assertEquals(result.events.single { it.type == SessionEventType.Builtin.ASSISTANT_MESSAGE }.seq, commit.seq)
+                val recordedIndex = observed.indexOfFirst {
+                    (it as? HarnessNotification.Event)?.event?.type == SessionEventType.Builtin.ASSISTANT_MESSAGE
+                }
+                assertTrue(observed.indexOfLast { AssistantStreamUpdate.from(it)?.frame is AssistantStreamFrame.Chunk } in 0 until recordedIndex)
+                assertTrue(observed.indexOfFirst { AssistantStreamUpdate.from(it)?.frame is AssistantStreamFrame.End } > recordedIndex)
+                assertTrue(result.notifications.none { AssistantStreamUpdate.from(it) != null })
+            }
+
+            suspend fun configured(patch: HarnessPatch): List<AssistantStreamFrame> {
+                val frames = mutableListOf<AssistantStreamFrame>()
+                DeepSeekHarness(nativeConfig("sdk-minimal", port, patches = listOf(patch))).use { harness ->
+                    val result = harness.session().runStreaming("Stream") {
+                        AssistantStreamUpdate.from(it)?.let { update -> frames.add(update.frame) }
+                    }
+                    assertEquals("first second", result.finalResponse)
+                }
+                return frames
+            }
+            val selected = configured(HarnessPatch.assistantStream(true, setOf(AssistantStreamChunkKind.TEXT_DELTA)))
+            val selectedChunks = selected.filterIsInstance<AssistantStreamFrame.Chunk>().map { it.chunk }
+            assertEquals(listOf("first", " second"), selectedChunks.map { assertIs<StreamChunk.TextDelta>(it).text })
+            assertTrue(configured(HarnessPatch.assistantStream(false)).isEmpty())
+        } finally { server.stop(0) }
+    }
+
     @Test fun `native user question reaches host and its answer returns to model`(): Unit = runBlocking {
         val requests = CopyOnWriteArrayList<JsonObject>()
         val questions = CopyOnWriteArrayList<UserQuestionRequest>()
@@ -286,12 +378,13 @@ class NativeRuntimeTest {
         )
     }
 
-    private fun nativeConfig(profile: String, port: Int, question: UserQuestionHandler? = null) = HarnessConfig(
+    private fun nativeConfig(profile: String, port: Int, question: UserQuestionHandler? = null,
+        patches: List<HarnessPatch> = emptyList()) = HarnessConfig(
         dshHome = root.resolve("home-$profile"), cwd = root,
         runtime = runtime, profile = profile,
         environment = mapOf("DEEPSEEK_API_KEY" to "local-fixture", "DEEPSEEK_BASE_URL" to "http://127.0.0.1:$port",
             "DSH_TELEMETRY_DISABLED" to "1", "DSH_MAX_TOKENS_AS_SUCCESS" to "false", "DSH_PERMISSION_MODE" to "danger-full-access"),
-        userQuestionHandler = question, reasoningEffort = "max", maxTokens = 1234,
+        userQuestionHandler = question, reasoningEffort = "max", maxTokens = 1234, patches = patches,
         initializeTimeout = Duration.ofSeconds(30), requestTimeout = Duration.ofSeconds(30),
     )
 }

@@ -5,6 +5,7 @@ import com.elonzh.dshjk.configuration.HarnessPatch
 import com.elonzh.dshjk.configuration.ProfileInvocation
 import com.elonzh.dshjk.configuration.RuntimeCommand
 import com.elonzh.dshjk.configuration.patchDocument
+import com.elonzh.dshjk.plugins.BundledPlugin
 import kotlinx.coroutines.*
 import java.io.IOException
 import java.nio.file.Files
@@ -35,10 +36,14 @@ internal class DshRuntime(internal val config: HarnessConfig) {
         }
     }
 
+    fun launchSdk(): DshProcess = launch(config.sdkInvocation,
+        assistantStream = config.profile == "sdk" || config.profile == "sdk-minimal")
+
     fun launch(
         invocation: ProfileInvocation,
         arguments: List<String> = invocation.arguments,
         overlays: List<HarnessPatch> = emptyList(),
+        assistantStream: Boolean = false,
         configure: ProcessBuilder.() -> Unit = {},
     ): DshProcess {
         checkOpen()
@@ -49,6 +54,11 @@ internal class DshRuntime(internal val config: HarnessConfig) {
                 add(runtime.executable)
                 addAll(runtime.arguments)
                 addAll(listOf("--profile", invocation.profile))
+                if (assistantStream) {
+                    val patch = Files.writeString(files.path("assistant-stream.json"),
+                        patchDocument(listOf(BundledPlugin.ASSISTANT_STREAM.insertPatch(files))))
+                    addAll(listOf("--patch", patch.toString()))
+                }
                 if (invocation.patches.isNotEmpty()) {
                     val patch = Files.writeString(files.path("launch.json"), invocation.patchDocument)
                     addAll(listOf("--patch", patch.toString()))

@@ -32,6 +32,10 @@ readline.createInterface({input:process.stdin}).on('line',async line => {
  case 'hang': return;
  case 'crash': process.exit(7); break;
  case 'flood': for(let i=0;i<20;i++)note('session.status',{sessionId:'flood',status:'running'}); return result({});
+ case 'flood-live':
+  for(let i=0;i<20;i++)note('dshjk.assistant-stream',{sessionId:'flood',frame:{type:'chunk',attemptId:'a',revision:1,index:i,time:1,chunk:{type:'text-delta',index:0,text:'live'}}});
+  note('session.status',{sessionId:'flood',status:'idle'});
+  return result({});
  case 'session/prompt': return result({messageId:'low-level'});
  case 'session/query': {
   const text = p.contentBlocks[0]?.text;

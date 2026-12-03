@@ -3,11 +3,11 @@ package com.elonzh.dshjk.attachment
 import com.elonzh.dshjk.cli.HarnessCli
 import com.elonzh.dshjk.client.DeepSeekHarness
 import com.elonzh.dshjk.configuration.HarnessPatch
-import com.elonzh.dshjk.configuration.HarnessPlugin
 import com.elonzh.dshjk.configuration.ProfileInvocation
 import com.elonzh.dshjk.error.CliException
 import com.elonzh.dshjk.error.HarnessException
 import com.elonzh.dshjk.error.ProtocolException
+import com.elonzh.dshjk.plugins.BundledPlugin
 import com.elonzh.dshjk.protocol.FileAttachment
 import com.elonzh.dshjk.protocol.HarnessProtocol
 import com.elonzh.dshjk.protocol.ImageAttachment
@@ -174,16 +174,11 @@ class AttachmentStore private constructor(
     private suspend fun execute(arguments: List<String>, input: InputStream? = null): JsonElement = withContext(Dispatchers.IO) {
         val profile = invocation.profile
         RuntimeFiles("dshjk-attachments-").use { files ->
-            val module = files.path("attachments.mjs")
-            checkNotNull(AttachmentStore::class.java.getResourceAsStream("attachments.mjs")) {
-                "Missing DSH attachment command resource"
-            }.use { Files.copy(it, module) }
-            val plugin = HarnessPlugin("dshjk-attachments", module.toUri().toString())
             val reply = cli.executeWithOverlays(
                 invocation,
                 stdin = input,
                 arguments = arguments,
-                overlays = surfacePatches + HarnessPatch(insert = listOf(plugin)),
+                overlays = surfacePatches + BundledPlugin.ATTACHMENTS.insertPatch(files),
             )
             val response = try {
                 boundary("DSH attachment command response") {

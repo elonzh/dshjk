@@ -4,13 +4,29 @@
 
 ![dshjk 的五个字母依次在项目全称中点亮](docs/assets/dshjk.gif)
 
-DeepSeek Harness 的 JVM SDK，适用于 Java 17+ 和 Kotlin 2.2.0+ 应用。
+DeepSeek Harness 的 JVM SDK 与集成套件，适用于 Java 17+ 和 Kotlin 2.2.0+ 应用。
 
-SDK 直接启动原生 `dsh --profile sdk`，通过双向 JSONL JSON-RPC 2.0 通信。支持多 Session、文本/图片、原生命令、持久化恢复、工作目录、事件订阅、审批和用户问题；内置事件载荷、状态与结束原因均提供类型化定义。Kotlin 使用 suspend/Flow；Java 在同一类型上使用阻塞方法和 JDK `Flow.Publisher`。
+## 特性
+
+- **开箱即用的实时流式输出**：补齐官方 SDK 缺失的实时能力，默认流式推送模型思考与回复正文，无需修改官方 `dsh`。
+- **零环境依赖的随包运行时**：可选引入 `dshjk-runtime`，内置 Node 与锁定版本的 `dsh`（覆盖 Linux / macOS / Windows），部署环境无需预装 Node。
+- **强类型协议与开放扩展**：原生事件、内容块、状态与结束原因均提供类型化定义，同时完整保留插件扩展与原始 JSON。
+- **生产级会话与生命周期管理**：支持多会话并发、持久化恢复、子 Agent 事件路由、双向审批与用户提问回调，以及可靠的子进程树回收。
+- **Kotlin 与 Java 17+ 原生双 API**：共享同一套类型模型，Kotlin 提供 `suspend` / `Flow`，Java 提供阻塞 API、Builder 与 JDK `Flow.Publisher`。
+- **Spring Boot 4 与 Spring AI 集成**：自动管理生命周期，可复用现有 Spring AI `ChatModel` 配置，并通过官方 MCP Server 将 Spring AI `@Tool` 接入 Agent。
+- **CLI、原生附件与本地 Office**：除常驻 Agent 会话外，支持运行 DSH CLI profile、存取原生附件，以及本地 Office 文档转换、工作簿重算与 PNG 渲染。
+
+## 模块
+
+| 制品 | 定位 |
+| --- | --- |
+| `com.elonzh:dshjk` | 核心 JVM SDK（无 Spring 依赖），包含会话、实时流、CLI、附件与本地 Office 能力 |
+| `com.elonzh:dshjk-runtime` | 可选随包原生运行时（按平台 classifier 发布），内置 Node 与 `dsh` |
+| `com.elonzh:dshjk-spring-boot-starter` | 可选 Spring Boot 4 自动配置与 Spring AI 模型/MCP 工具集成 |
 
 ## 添加依赖
 
-SDK 可从 Maven Central 获取。Gradle 和 Maven 使用相同的制品坐标。
+SDK 发布在 Maven Central，Gradle 和 Maven 使用相同坐标：
 
 ```kotlin
 dependencies {
@@ -28,9 +44,9 @@ dependencies {
 
 ## 随应用交付 dsh
 
-SDK 可直接启动 PATH 上的 `dsh`，也可以通过 `HarnessConfig.runtime` 指定可执行文件。使用模型前请在 dsh 中配置模型和凭据。已验证的 dsh 版本见 [SDK 兼容性](docs/sdk.zh.md#兼容与验证边界)。
+SDK 默认按「显式配置 → 随包运行时 → PATH 上的 `dsh`」顺序启动；使用模型前请在 dsh 中配置模型和凭据。已验证版本见 [SDK 兼容性](docs/sdk.zh.md#兼容与验证边界)。
 
-如果希望应用自带 dsh，添加可选运行时依赖，并按**部署平台**选择 classifier。支持 `linux-x64`、`linux-arm64`、`macos-x64`、`macos-arm64` 和 `windows-x64`。以下使用 Maven Central 已发布的 Linux x64 运行时。运行时版本格式为 `<上游 dsh 版本>-<打包修订号>`。
+如需随应用打包 `dsh`，添加对应**部署平台**的 classifier：`linux-x64`、`linux-arm64`、`macos-x64`、`macos-arm64` 或 `windows-x64`（版本格式为 `<上游 dsh 版本>-<打包修订号>`）：
 
 ```kotlin
 dependencies {
@@ -48,9 +64,7 @@ dependencies {
 </dependency>
 ```
 
-默认启动顺序为显式配置、随包的 dsh、PATH 上的 dsh。随包的 dsh 自带 Node，首次启动时解压到 `~/.cache/dshjk/runtime/<平台>/<运行时版本>`。可用 JVM 属性 `dshjk.runtime.cacheDir` 指定其他缓存根目录。
-
-升级随包的 dsh 时，更新 `dshjk-runtime` 依赖版本。新版首次启动时会解压到自己的目录。旧缓存可以在使用它的应用全部停止后删除。
+首次启动时自动解压到 `~/.cache/dshjk/runtime/<平台>/<版本>`，可通过 JVM 属性 `dshjk.runtime.cacheDir` 覆盖。升级时只需更新依赖版本，新版本会解压到独立目录。
 
 ## Kotlin
 
@@ -58,15 +72,20 @@ dependencies {
 val harness = DeepSeekHarness()
 try {
     val session = harness.session()
-    session.run("帮我分析这个项目", NotificationObserver { notification ->
+    session.runStreaming("帮我分析这个项目", NotificationObserver { notification ->
+        val stream = AssistantStreamUpdate.from(notification)
+        if (stream != null && stream.sessionId == session.id) {
+            when (val chunk = (stream.frame as? AssistantStreamFrame.Chunk)?.chunk) {
+                is StreamChunk.ReasoningDelta -> { System.err.print(chunk.text); System.err.flush() }
+                is StreamChunk.TextDelta -> { print(chunk.text); System.out.flush() }
+                else -> Unit
+            }
+            return@NotificationObserver
+        }
         if (notification is HarnessNotification.Event && notification.sessionId == session.id) {
             when (val data = notification.event.data) {
-                is SessionEventData.AssistantMessage -> {
-                    data.message.content.filterIsInstance<ContentBlock.Text>().forEach { print(it.text) }
-                    System.out.flush()
-                }
-                is SessionEventData.ToolCalled -> System.err.println("工具：${data.name}")
-                is SessionEventData.TurnEnded -> System.err.println("结束：${data.reason.kind.wireName}")
+                is SessionEventData.ToolCalled -> System.err.println("\n工具：${data.name}")
+                is SessionEventData.TurnEnded -> System.err.println("\n结束：${data.reason.kind.wireName}")
                 else -> Unit
             }
         }
@@ -76,74 +95,74 @@ try {
 }
 ```
 
-完整 [Kotlin 示例](examples/kotlin/src/main/kotlin/example/KotlinExample.kt) 使用独立协程收集 `Flow`，处理文本、工具、命令、状态与子 Agent 事件。默认使用官方 `sdk` profile 和当前工作目录。
+完整 [Kotlin 示例](examples/kotlin/src/main/kotlin/example/KotlinExample.kt) 展示了协程 `Flow` 订阅、实时思考/正文流与结算回退，以及工具、命令和子 Agent 事件处理。
 
 ## Java
 
 ```java
 try (var harness = new DeepSeekHarness()) {
     var session = harness.session();
-    session.run("帮我分析这个项目", notification -> {
+    session.runStreaming("帮我分析这个项目", notification -> {
+        var stream = AssistantStreamUpdate.from(notification);
+        if (stream != null && stream.getSessionId().equals(session.getId())) {
+            if (stream.getFrame() instanceof AssistantStreamFrame.Chunk frame) {
+                if (frame.getChunk() instanceof StreamChunk.ReasoningDelta thinking) {
+                    System.err.print(thinking.getText());
+                    System.err.flush();
+                } else if (frame.getChunk() instanceof StreamChunk.TextDelta reply) {
+                    System.out.print(reply.getText());
+                    System.out.flush();
+                }
+            }
+            return;
+        }
         if (notification instanceof HarnessNotification.Event event && event.getSessionId().equals(session.getId())) {
             var data = event.getEvent().getData();
-            if (data instanceof SessionEventData.AssistantMessage message) {
-                for (var block : message.getMessage().getContent()) {
-                    if (block instanceof ContentBlock.Text text) System.out.print(text.getText());
-                }
-                System.out.flush();
-            } else if (data instanceof SessionEventData.ToolCalled call) {
-                System.err.println("工具：" + call.getName());
+            if (data instanceof SessionEventData.ToolCalled call) {
+                System.err.println("\n工具：" + call.getName());
             } else if (data instanceof SessionEventData.TurnEnded turn) {
-                System.err.println("结束：" + turn.getReason().getKind().getWireName());
+                System.err.println("\n结束：" + turn.getReason().getKind().getWireName());
             }
         }
     });
 }
 ```
 
-完整 [Java 示例](examples/java/src/main/java/example/JavaExample.java) 使用 JDK `Flow.Subscriber`，展示 demand、错误传播、取消和队列排空。Java 无需 Continuation、runBlocking 或额外语言适配包。
+完整 [Java 示例](examples/java/src/main/java/example/JavaExample.java) 使用 JDK `Flow.Subscriber`，无需 `Continuation`、`runBlocking` 或额外适配包。
 
 ## 会话与配置
 
-`harness.run(input)` 自动创建独立会话，ID 遵循官方 SDK 的 `session-<32 位十六进制 UUID>` 格式。要连续对话，保留 `harness.session()` 返回的句柄并多次调用 `session.run(input)`；结果中的 `sessionId` 可用于后续恢复。也可通过 `session(id)` 使用显式 ID。
-
-按需覆盖工作目录、home 或运行时路径：
+`harness.run(input)` 自动创建新会话；连续对话保留 `harness.session()` 句柄或用 `session(id)` / `resumeSession(id)` 恢复。按需通过 `HarnessConfig`（Java 用 `HarnessConfig.builder()`）覆盖目录、运行时或流式配置：
 
 ```kotlin
 val harness = DeepSeekHarness(HarnessConfig(
     cwd = Path.of("/path/to/workspace"),
     dshHome = Path.of("/path/to/isolated-home"),
     runtime = RuntimeCommand.node(Path.of("/path/to/@deepseek-ai/dsh/lib/bin.js")),
+    patches = listOf(HarnessPatch.assistantStream(true, setOf(AssistantStreamChunkKind.TEXT_DELTA))),
 ))
 ```
 
-Java 使用 `HarnessConfig.builder()`，按需设置 `cwd`、`dshHome` 或 `runtime`，再调用 `build()`。
-
-会话恢复、事件订阅与完整配置见 [SDK 文档](docs/sdk.zh.md)。
-
-SDK 也支持运行 DSH CLI profile，并为 Agent 输入存取原生附件。用法见[命令与附件 API](docs/sdk.zh.md#dsh-命令与附件)。
-
-如需在本地检查 Office 能力、转换文档、重算工作簿或渲染 PNG（可独立使用 `dsoffice` 无需 `dsh` 运行时，也可复用 `DeepSeekHarness`），参见 [Office 操作](docs/sdk.zh.md#本地-office-操作)。
-
 ## Spring Boot 4 与 Spring AI
 
-添加可选 [Spring Boot Starter](docs/spring.zh.md#使用-starter) 后，可直接注入由 Spring 管理的 `DeepSeekHarness`。
+引入 [Spring Boot Starter](docs/spring.zh.md#使用-starter) 后即可直接注入 `DeepSeekHarness`：自动管理生命周期、支持声明式供应商与 patch 配置、复用现有 Spring AI OpenAI / Anthropic `ChatModel` 连接，并通过官方 MCP Server 接入 `@Tool` / `ToolCallbackProvider`。
 
-starter 保留原生默认行为，支持数据类 patch、类型化供应商配置、Bean 覆盖、回调注入和容器关闭时的进程回收。未显式配置模型时，可从现有 Spring AI OpenAI / Anthropic ChatModel 提取连接配置。Spring AI 的 `@Tool` / `ToolCallbackProvider` 经官方 MCP Server 接入 Harness；连接配置由 starter 转为原生启动 patch。
+完整用法见 [Spring 集成文档](docs/spring.zh.md) 与 [Spring Boot 示例](examples/spring-boot/src/main/kotlin/example/spring/HarnessApplication.kt)（含工具注册、同步 `/run` 与结构化 SSE `/run/events`）。
 
-[Spring 集成文档](docs/spring.zh.md)包含完整配置与用法；[Spring Boot 示例](examples/spring-boot/src/main/kotlin/example/spring/HarnessApplication.kt)提供工具注册、普通 HTTP 请求和 SSE 事件输出。
+## 文档
+
+- [SDK 完整指南](docs/sdk.zh.md)：会话恢复、[实时 assistant 输出与协议数据流](docs/sdk.zh.md#实时-assistant-输出)、事件订阅、审批/提问回调、[命令与附件](docs/sdk.zh.md#dsh-命令与附件)、[本地 Office 操作](docs/sdk.zh.md#本地-office-操作)
+- [Spring Boot 4 与 Spring AI 指南](docs/spring.zh.md)：自动配置、ChatModel 连接发现与 MCP 工具接入
 
 ## 开发
 
-使用 JDK 17 和 Node.js 24.9+。安装仓库锁定的 dsh 后，运行 SDK、Spring 和示例的测试。
+使用 JDK 17 和 Node.js 24.9+。安装仓库锁定的 `dsh` 后运行完整构建与测试（模型测试使用本地 HTTP 夹具）：
 
 ```sh
 npm ci --prefix libs/dshjk-runtime
 DSHJK_TEST_CLI="$PWD/libs/dshjk-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js" ./gradlew build
 ```
 
-单独运行核心 SDK 测试用 `./gradlew :dshjk:test`。模型集成测试使用本地 HTTP 夹具。
-
-运行时 JAR 由 [Build dsh runtime](.github/workflows/runtime.yml) 按平台构建。每个上游版本首次发布时使用修订号 `1`，同一上游版本重新打包发布时递增。
+单独运行核心 SDK 测试用 `./gradlew :dshjk:test`。运行时 JAR 由 [Build dsh runtime](.github/workflows/runtime.yml) 按平台构建。
 
 项目使用 [Apache License 2.0](LICENSE)。第三方声明见 [NOTICE](NOTICE)。

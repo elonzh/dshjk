@@ -47,7 +47,7 @@ internal class RuntimeConnection(private val config: HarnessConfig, private val 
         checkUsable()
         if (process != null) return@synchronized
         val child = try {
-            runtime.launch(config.sdkInvocation).also { launched = it }.process
+            runtime.launchSdk().also { launched = it }.process
         } catch (error: Exception) {
             val failure = diagnostic("Cannot start ${config.runtime.executable}: ${error.message}", error)
             fail(failure)

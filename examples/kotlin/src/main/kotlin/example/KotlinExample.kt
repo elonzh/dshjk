@@ -2,9 +2,13 @@ package example
 
 import com.elonzh.dshjk.client.DeepSeekHarness
 import com.elonzh.dshjk.error.TransportClosedException
+import com.elonzh.dshjk.protocol.AssistantStreamFrame
+import com.elonzh.dshjk.protocol.AssistantStreamOutcome
+import com.elonzh.dshjk.protocol.AssistantStreamUpdate
 import com.elonzh.dshjk.protocol.ContentBlock
 import com.elonzh.dshjk.protocol.HarnessNotification
 import com.elonzh.dshjk.protocol.SessionEventData
+import com.elonzh.dshjk.protocol.StreamChunk
 import com.elonzh.dshjk.protocol.TurnEndReason
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
@@ -13,7 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
-/** Streams native SDK events; assistant text arrives when each model step is recorded. */
+/** Streams live assistant thinking/reply deltas alongside native SDK lifecycle events. */
 fun main(args: Array<String>) = runBlocking {
     val harness = DeepSeekHarness()
     try {
@@ -25,10 +29,11 @@ fun main(args: Array<String>) = runBlocking {
 
         // Registration is eager; events remain buffered until the collector runs.
         val notifications = harness.client.subscribe(session.id)
+        val display = ConsoleDisplay(session.id)
         var closing = false
         val collector = launch {
             try {
-                notifications.events.collect { display(it, session.id) }
+                notifications.events.collect(display::render)
             } catch (error: TransportClosedException) {
                 if (!closing) throw error
             }
@@ -38,6 +43,7 @@ fun main(args: Array<String>) = runBlocking {
             closing = true
             harness.closeAsync()
             collector.join() // Drain buffered output before finishing the example.
+            display.finishOpenLines()
             System.err.println("[run complete] ${result.finishReason?.wireName ?: "no terminal event"}")
             // Text was already printed by the collector; do not print finalResponse again.
         } finally {
@@ -49,45 +55,121 @@ fun main(args: Array<String>) = runBlocking {
     } finally { harness.closeAsync() }
 }
 
-private fun display(notification: HarnessNotification, rootSessionId: String) {
-    when (notification) {
-        is HarnessNotification.Event -> {
-            val prefix = "[${notification.sessionId}] "
-            when (val data = notification.event.data) {
-                is SessionEventData.AssistantMessage -> {
-                    val text = data.message.content.filterIsInstance<ContentBlock.Text>().joinToString("") { it.text }
-                    if (notification.sessionId == rootSessionId) printText(text)
-                    else System.err.println("${prefix}assistant: $text")
+private class ConsoleDisplay(private val rootSessionId: String) {
+    private var inReasoning = false
+    private var streamedText = false
+    private var textEndedWithNewline = true
+
+    fun render(notification: HarnessNotification) {
+        val stream = AssistantStreamUpdate.from(notification)
+        if (stream != null) {
+            if (stream.sessionId == rootSessionId) renderStream(stream)
+            return
+        }
+        when (notification) {
+            is HarnessNotification.Event -> {
+                val prefix = "[${notification.sessionId}] "
+                when (val data = notification.event.data) {
+                    is SessionEventData.AssistantMessage -> {
+                        val text = data.message.content.filterIsInstance<ContentBlock.Text>().joinToString("") { it.text }
+                        if (notification.sessionId == rootSessionId) {
+                            finishReasoning()
+                            if (streamedText) finishText() else printText(text)
+                            streamedText = false
+                        } else {
+                            log("${prefix}assistant: $text")
+                        }
+                    }
+                    is SessionEventData.TurnStarted -> log("${prefix}turn ${data.turn} started")
+                    is SessionEventData.ToolCalled -> log("${prefix}tool ${data.name} started: ${data.callId}")
+                    is SessionEventData.ToolResult -> {
+                        val status = if (data.message.isError == true) "error" else "ok"
+                        log("${prefix}tool result ${data.message.toolCallId}: $status")
+                    }
+                    is SessionEventData.CommandRun -> log("${prefix}command /${data.name} started")
+                    is SessionEventData.CommandDone -> {
+                        log("${prefix}command ${data.commandId}: ${data.kind.wireName}")
+                        if (notification.sessionId == rootSessionId) data.text?.let(::printText)
+                    }
+                    is SessionEventData.TurnEnded -> {
+                        log("${prefix}turn ${data.turn}: ${data.reason.kind.wireName}")
+                        val failure = data.reason as? TurnEndReason.Error
+                        if (failure != null) log("$prefix${failure.error.code}: ${failure.error.message}")
+                    }
+                    else -> Unit
                 }
-                is SessionEventData.TurnStarted -> System.err.println("${prefix}turn ${data.turn} started")
-                is SessionEventData.ToolCalled -> System.err.println("${prefix}tool ${data.name} started: ${data.callId}")
-                is SessionEventData.ToolResult -> {
-                    val status = if (data.message.isError == true) "error" else "ok"
-                    System.err.println("${prefix}tool result ${data.message.toolCallId}: $status")
+            }
+            is HarnessNotification.Status -> log("[${notification.sessionId}] status: ${notification.status.wireName}")
+            is HarnessNotification.SubagentStarted -> log("[subagent started] ${notification.childSessionId}")
+            is HarnessNotification.SubagentFinished -> log("[subagent finished] ${notification.childSessionId}: ${notification.stopReason.wireName}")
+            else -> Unit
+        }
+    }
+
+    private fun renderStream(update: AssistantStreamUpdate) {
+        when (val frame = update.frame) {
+            is AssistantStreamFrame.Start -> {
+                finishOpenLines()
+                streamedText = false
+            }
+            is AssistantStreamFrame.Chunk -> when (val chunk = frame.chunk) {
+                is StreamChunk.ReasoningDelta -> {
+                    if (!inReasoning) {
+                        System.err.print("[thinking] ")
+                        inReasoning = true
+                    }
+                    System.err.print(chunk.text)
+                    System.err.flush()
                 }
-                is SessionEventData.CommandRun -> System.err.println("${prefix}command /${data.name} started")
-                is SessionEventData.CommandDone -> {
-                    System.err.println("${prefix}command ${data.commandId}: ${data.kind.wireName}")
-                    if (notification.sessionId == rootSessionId) data.text?.let(::printText)
-                }
-                is SessionEventData.TurnEnded -> {
-                    System.err.println("${prefix}turn ${data.turn}: ${data.reason.kind.wireName}")
-                    val failure = data.reason as? TurnEndReason.Error
-                    if (failure != null) System.err.println("$prefix${failure.error.code}: ${failure.error.message}")
+                is StreamChunk.TextDelta -> {
+                    finishReasoning()
+                    if (chunk.text.isNotEmpty()) {
+                        print(chunk.text)
+                        System.out.flush()
+                        streamedText = true
+                        textEndedWithNewline = chunk.text.endsWith("\n")
+                    }
                 }
                 else -> Unit
             }
+            is AssistantStreamFrame.End -> {
+                finishOpenLines()
+                if (frame.outcome is AssistantStreamOutcome.Abandoned) {
+                    log("[${update.sessionId}] stream abandoned")
+                }
+                streamedText = false
+            }
         }
-        is HarnessNotification.Status -> System.err.println("[${notification.sessionId}] status: ${notification.status.wireName}")
-        is HarnessNotification.SubagentStarted -> System.err.println("[subagent started] ${notification.childSessionId}")
-        is HarnessNotification.SubagentFinished -> System.err.println("[subagent finished] ${notification.childSessionId}: ${notification.stopReason.wireName}")
-        else -> Unit
     }
-}
 
-private fun printText(text: String) {
-    if (text.isEmpty()) return
-    print(text)
-    if (!text.endsWith("\n")) println()
-    System.out.flush()
+    fun finishOpenLines() {
+        finishReasoning()
+        finishText()
+    }
+
+    private fun finishReasoning() {
+        if (!inReasoning) return
+        System.err.println()
+        System.err.flush()
+        inReasoning = false
+    }
+
+    private fun finishText() {
+        if (!streamedText || textEndedWithNewline) return
+        println()
+        System.out.flush()
+        textEndedWithNewline = true
+    }
+
+    private fun log(line: String) {
+        finishReasoning()
+        System.err.println(line)
+    }
+
+    private fun printText(text: String) {
+        if (text.isEmpty()) return
+        print(text)
+        if (!text.endsWith("\n")) println()
+        System.out.flush()
+    }
 }
