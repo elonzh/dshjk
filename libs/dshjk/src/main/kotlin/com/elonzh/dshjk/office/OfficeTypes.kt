@@ -16,7 +16,13 @@ internal val DEFAULT_TERMINATE_GRACE: Duration = Duration.ofSeconds(3)
 internal const val MAX_OFFICE_TIMEOUT_MS: Long = Int.MAX_VALUE.toLong()
 private const val MAX_SAFE_JS_INTEGER: Long = 9_007_199_254_740_991L
 
-/** Native LibreOffice Kit error code and exit status, when the command was started. */
+/**
+ * Thrown when a local LibreOffice Kit (`dsoffice`) command fails or rejects inputs/outputs.
+ *
+ * @property code Machine-readable LibreOffice Kit error code (for example `"timeout"`, `"invalid-document"`,
+ * `"unsupported-format"`, `"output-too-large"`, or `"unavailable"`).
+ * @property exitCode Process exit code if the CLI process ran; `null` for pre-launch or unavailable-runtime errors.
+ */
 class OfficeException internal constructor(
     val code: String,
     message: String,
@@ -24,7 +30,18 @@ class OfficeException internal constructor(
     cause: Throwable? = null,
 ) : HarnessException(message, cause)
 
-/** Immutable launch settings for standalone Office operations without a DeepSeekHarness or dsh runtime. */
+/**
+ * Immutable launch settings for standalone [HarnessOffice] operations without a `DeepSeekHarness` or `dsh` runtime.
+ *
+ * @property cwd Base directory used to resolve relative input, output, and `fontDirectories` paths.
+ * @property command Optional explicit `dsoffice` / LibreOffice Kit command; omit to auto-discover via
+ * `DSH_OFFICE_SIDECAR`, `PATH`, or local `node_modules`.
+ * @property processCwd Operating-system working directory of the spawned CLI process (defaults to [cwd]).
+ * @property inheritEnvironment Whether the child process inherits the JVM environment before applying [environment].
+ * @property terminateGrace Extra grace period granted after `--timeout-ms` expires before force-killing the process tree (default 3s).
+ * @property defaultOptions Default conversion/rendering/font limits merged with per-call [OfficeOptions].
+ * @param environment Additional environment variables passed to the Office CLI process (such as `DSH_OFFICE_SIDECAR`).
+ */
 class OfficeConfig(
     val cwd: Path = Path.of("").toAbsolutePath(),
     val command: RuntimeCommand? = null,
@@ -34,6 +51,7 @@ class OfficeConfig(
     val terminateGrace: Duration = DEFAULT_TERMINATE_GRACE,
     val defaultOptions: OfficeOptions = OfficeOptions(),
 ) {
+    /** Immutable environment variable overrides for the Office CLI process. */
     val environment: Map<String, String> = java.util.Map.copyOf(environment)
 
     init {
@@ -82,8 +100,22 @@ class OfficeConfig(
 }
 
 /**
- * Conversion, rendering, and font options mirroring the `dsoffice` CLI flags.
- * Omitted fields retain the installed LibreOffice Kit defaults.
+ * Conversion, rendering, safety-limit, and font options mirroring `dsoffice` CLI flags.
+ *
+ * Omitted (`null` or empty) fields fall back to [OfficeConfig.defaultOptions] and then the installed LibreOffice Kit defaults.
+ *
+ * @property timeout CLI execution deadline passed via `--timeout-ms` (default 2 minutes; `1 ms` to `2_147_483_647 ms`).
+ * @property maxInputBytes Maximum allowed input document size in bytes (`--max-input-bytes`).
+ * @property maxOutputBytes Maximum allowed output size in bytes (`--max-output-bytes`).
+ * @property maxImageResolution Maximum embedded image resolution accepted during processing (`--max-image-resolution`).
+ * @property maxArchiveEntries Maximum ZIP/container entry count inside Office documents (`--max-archive-entries`).
+ * @property maxUncompressedBytes Maximum total uncompressed byte budget for archived Office inputs (`--max-uncompressed-bytes`).
+ * @property maxFontFiles Maximum number of font files loaded from [fontDirectories] (`--max-font-files`).
+ * @property maxFontFileBytes Maximum byte size of any single font file (`--max-font-file-bytes`).
+ * @property maxLoadedFontBytes Maximum combined byte size of all loaded fonts (`--max-loaded-font-bytes`).
+ * @param fontDirectories Extra directories scanned for fonts (`--font-directory`), resolved relative to `cwd`.
+ * @param initialFontFamilies Font family names preloaded before rendering (`--initial-font-family`).
+ * @param fontFallbacks Ordered fallback chains (each chain requires at least two font family names, `--font-fallbacks`).
  */
 class OfficeOptions @JvmOverloads constructor(
     val timeout: Duration? = null,
@@ -235,8 +267,17 @@ class OfficeOptions @JvmOverloads constructor(
 }
 
 /**
- * Selection and raster limits for PNG rendering.
- * Documents and presentations use distinct one-based [pages]; spreadsheets use an exact [sheet] and optional A1 [range].
+ * Page/sheet selection and rasterization limits for [HarnessOffice.renderImages].
+ *
+ * Document/presentation [pages] and spreadsheet [sheet]/[range] are mutually exclusive.
+ *
+ * @property sheet Exact worksheet name to render for spreadsheet inputs. Required when [range] is set.
+ * @property range Optional A1 cell or rectangle (for example `"A1:D20"`) within [sheet].
+ * @property dpi Target rasterization DPI (`24..600`).
+ * @property maxPages Upper bound on rendered pages (`1..10000`).
+ * @property maxPixels Maximum total pixels per rendered image (`1..16777216`).
+ * @property maxDimension Maximum width or height in pixels (`1..16777216`).
+ * @param pages Distinct positive one-based page numbers to render for documents/presentations/PDFs.
  */
 class OfficeRenderOptions @JvmOverloads constructor(
     pages: List<Int> = emptyList(),

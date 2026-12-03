@@ -17,7 +17,7 @@ flowchart LR
 ## Add the starter
 
 ```kotlin
-implementation("com.elonzh:dshjk-spring-boot-starter:0.3.0")
+implementation("com.elonzh:dshjk-spring-boot-starter:0.4.0")
 ```
 
 Inject the Spring-managed `DeepSeekHarness` bean (starts lazily on first use and shuts down cleanly with the application context):

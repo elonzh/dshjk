@@ -43,15 +43,19 @@ data class HarnessProperties(
     val inheritEnvironment: Boolean? = null,
     /** Profile handshake timeout. */
     val initializeTimeout: Duration? = null,
-    /** Optional protocol response timeout. */
+    /** Optional protocol response timeout for a single RPC round-trip (omission = unbounded; does not limit agent turn duration). */
     val requestTimeout: Duration? = null,
-    /** Protocol shutdown timeout. */
+    /** Protocol `shutdown` RPC timeout during application context close (default 1s). */
     val shutdownTimeout: Duration? = null,
-    /** Grace for native stdin-EOF cleanup. */
+    /** Grace period after closing stdin for `dsh` to flush and exit before receiving termination signals (default 6s). */
     val eofGrace: Duration? = null,
-    /** Termination confirmation timeout. */
+    /** Grace period after termination signals before force-killing remaining descendant processes (default 3s). */
     val terminateGrace: Duration? = null,
-    /** Independent capacity of each notification subscription. */
+    /**
+     * Per-subscription buffer capacity for durable native notifications (default 8192).
+     * Exhausting this buffer fails only that slow subscription with SlowConsumerException;
+     * live assistant stream frames use a separate drop-on-full quota (capped at min(capacity, 256)).
+     */
     val notificationBufferCapacity: Int? = null,
     /** Runtime executable or Node CLI module. */
     val runtime: Runtime = Runtime(executable = null),

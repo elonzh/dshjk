@@ -30,7 +30,7 @@ The SDK is published on Maven Central. Gradle and Maven use the same coordinates
 
 ```kotlin
 dependencies {
-    implementation("com.elonzh:dshjk:0.3.0")
+    implementation("com.elonzh:dshjk:0.4.0")
 }
 ```
 
@@ -38,7 +38,7 @@ dependencies {
 <dependency>
     <groupId>com.elonzh</groupId>
     <artifactId>dshjk</artifactId>
-    <version>0.3.0</version>
+    <version>0.4.0</version>
 </dependency>
 ```
 

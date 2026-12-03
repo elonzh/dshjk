@@ -24,15 +24,26 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Duration
 
-/** The exit status and captured UTF-8 output of a profile. Stdout is null when redirected to a file. */
+/**
+ * Exit status and captured UTF-8 output of a one-shot DSH CLI execution.
+ *
+ * @property exitCode Process exit code (including non-zero exits, which are returned rather than thrown).
+ * @property stdout Captured UTF-8 stdout (up to 1 MiB), or `null` when redirected to an output file.
+ * @property stderr Captured UTF-8 stderr (up to 1 MiB).
+ */
 data class CliResult(val exitCode: Int, val stdout: String?, val stderr: String)
 
-/** Executes profiles with the owning harness's runtime, home, working directory and environment. */
+/** Executes one-shot DSH CLI profiles using the owning harness's runtime, `DSH_HOME`, `processCwd`, and environment. */
 class HarnessCli internal constructor(internal val runtime: DshRuntime) {
     /**
-     * Runs one profile to completion. Stdin is empty unless supplied as a file.
-     * A supplied output file is written directly and may contain partial output on failure.
-     * Captured stdout and stderr are limited to 1 MiB each.
+     * Runs one DSH profile to completion in an isolated child process.
+     *
+     * @param invocation Target profile, application arguments (after `--`), and per-invocation patches.
+     * @param input Optional file redirected to the process's stdin (defaults to empty stdin).
+     * @param output Optional file receiving raw stdout directly; when set, [CliResult.stdout] is `null` and a failed
+     * command may leave partial output in this file.
+     * @param timeout Maximum wall-clock duration before killing the process and throwing [RequestTimeoutException]
+     * (default 30 seconds).
      */
     @JvmSynthetic suspend fun execute(
         invocation: ProfileInvocation,
@@ -50,6 +61,7 @@ class HarnessCli internal constructor(internal val runtime: DshRuntime) {
         runtime.executeProfile(invocation, stdin = stdin, arguments = arguments, overlays = overlays)
     }
 
+    /** Blocking equivalent of [execute] for Java callers. */
     @JvmName("execute") @JvmOverloads fun executeBlocking(
         invocation: ProfileInvocation,
         input: Path? = null,

@@ -17,7 +17,7 @@ flowchart LR
 ## 使用 starter
 
 ```kotlin
-implementation("com.elonzh:dshjk-spring-boot-starter:0.3.0")
+implementation("com.elonzh:dshjk-spring-boot-starter:0.4.0")
 ```
 
 直接注入由 Spring 管理生命周期的 `DeepSeekHarness`（首次调用时启动运行时，容器关闭时自动回收子进程）：

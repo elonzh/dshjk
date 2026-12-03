@@ -13,7 +13,14 @@ import java.time.Duration
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Eagerly registered, independently buffered stream. Use one consumer per subscription. */
+/**
+ * Eagerly registered, independently buffered stream of [HarnessNotification] items.
+ *
+ * Attach at most one consumer per subscription (create separate subscriptions for multiple consumers) and call [close]
+ * when done. Durable native notifications are bounded by [com.elonzh.dshjk.configuration.HarnessConfig.notificationBufferCapacity]
+ * and fail this subscription with [SlowConsumerException] if exhausted; live assistant stream frames share FIFO order
+ * with a separate drop-on-full quota (`minOf(capacity, 256)`) so high-frequency deltas never evict durable events.
+ */
 class NotificationSubscription internal constructor(
     capacity: Int,
     private val filter: (HarnessNotification) -> Boolean,
@@ -42,6 +49,12 @@ class NotificationSubscription internal constructor(
     internal fun fail(error: Throwable) {
         if (closed.compareAndSet(false, true)) { detach(this); queue.close(error) }
     }
+
+    /**
+     * Suspends until the next matching notification arrives.
+     *
+     * @param timeout Optional wait limit (`>= 1 ms`). Timing out throws [RequestTimeoutException] without closing the subscription.
+     */
     @JvmSynthetic suspend fun next(timeout: Duration? = null): HarnessNotification =
         if (timeout == null) receive() else {
             require(timeout >= Duration.ofMillis(1))
@@ -49,11 +62,21 @@ class NotificationSubscription internal constructor(
                 ?: throw RequestTimeoutException("Notification wait timed out")
         }
     private suspend fun receive(): HarnessNotification = queue.receive().also { slots(it).release() }
+
+    /** Returns the next buffered notification immediately, or `null` if the queue is currently empty. */
     fun tryNext(): HarnessNotification? = queue.tryReceive().getOrNull()?.also { slots(it).release() }
+
+    /** Cold Kotlin [Flow] reading sequentially from this subscription until it fails or is closed. */
     @get:JvmSynthetic val events: Flow<HarnessNotification> get() = flow { while (true) emit(next()) }
+
+    /** JDK 9 [java.util.concurrent.Flow.Publisher] view for Java consumers with reactive demand backpressure. */
     fun events(): java.util.concurrent.Flow.Publisher<HarnessNotification> = events.asPublisher(Dispatchers.IO)
+
+    /** Blocking equivalent of [next] for Java callers. */
     @JvmName("next") @JvmOverloads
     fun nextBlocking(timeout: Duration? = null): HarnessNotification = runBlocking { next(timeout) }
+
+    /** Detaches this subscription and discards any unread buffered notifications. */
     override fun close() {
         closed.set(true)
         detach(this)

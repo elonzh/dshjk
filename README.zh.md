@@ -30,7 +30,7 @@ SDK 发布在 Maven Central，Gradle 和 Maven 使用相同坐标：
 
 ```kotlin
 dependencies {
-    implementation("com.elonzh:dshjk:0.3.0")
+    implementation("com.elonzh:dshjk:0.4.0")
 }
 ```
 
@@ -38,7 +38,7 @@ dependencies {
 <dependency>
     <groupId>com.elonzh</groupId>
     <artifactId>dshjk</artifactId>
-    <version>0.3.0</version>
+    <version>0.4.0</version>
 </dependency>
 ```
 
